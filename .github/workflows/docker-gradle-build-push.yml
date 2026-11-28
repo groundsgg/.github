@@ -12,6 +12,13 @@ on:
         required: false
         type: string
         default: ""
+      packages-username:
+        description: >
+          GitHub username owning PACKAGES_TOKEN. Defaults to the workflow actor
+          when omitted, and is ignored when PACKAGES_TOKEN is unset.
+        required: false
+        type: string
+        default: ""
     secrets:
       PACKAGES_TOKEN:
         description: >
@@ -61,6 +68,7 @@ jobs:
           && github.event.repository.name
           && 60 || 30 }}
     env:
+      PACKAGES_USERNAME: ${{ secrets.PACKAGES_TOKEN != '' && inputs.packages-username || github.actor }}
       TAG_TYPE: ${{ github.ref_type == 'tag' && 'release' || 'edge' }}
       # No workflow artifacts from this job. Artifact storage is metered for
       # private repositories, and once the org's Actions budget is spent every
@@ -116,7 +124,7 @@ jobs:
         run: |
           mkdir -p ~/.gradle
           {
-            echo "github.user=${{ github.actor }}"
+            echo "github.user=${PACKAGES_USERNAME}"
             echo "github.token=${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}"
           } > ~/.gradle/gradle.properties
 
@@ -236,7 +244,7 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: ${{ steps.layer_cache.outputs.from }}
           build-args: |
-            GITHUB_USER=${{ github.actor }}
+            GITHUB_USER=${{ env.PACKAGES_USERNAME }}
           secrets: |
             github_token=${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
           secret-files: ${{ steps.mirror.outputs.init-script && format('gradle_init={0}', steps.mirror.outputs.init-script) || '' }}
@@ -259,7 +267,7 @@ jobs:
           # workflow artifact upload failed whenever artifact storage was out.
           sbom: true
           build-args: |
-            GITHUB_USER=${{ github.actor }}
+            GITHUB_USER=${{ env.PACKAGES_USERNAME }}
           secrets: |
             github_token=${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
           secret-files: ${{ steps.mirror.outputs.init-script && format('gradle_init={0}', steps.mirror.outputs.init-script) || '' }}
