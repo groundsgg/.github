@@ -1,3 +1,4 @@
+---
 name: Docker Gradle Build and Push
 
 on:
@@ -51,13 +52,17 @@ jobs:
     # builds the same tree on the default branch anyway. Building them cost a
     # sticky-disk restore per push (plugin-chat: 17 of 85 image builds in
     # 12 days). A job skipped by `if` still passes required checks.
-    if: github.event_name != 'pull_request' || !startsWith(github.head_ref, 'release-please--')
+    if: >-
+      github.event_name != 'pull_request' || !startsWith(github.head_ref,
+      'release-please--')
     runs-on: >-
       ${{ inputs.runner != '' && inputs.runner
           || (github.event.repository.visibility == 'public'
               && 'ubuntu-24.04')
           || (github.event.repository.name
-              && format('runs-on={0}/cpu=4/ram=16/family=m8a+m7a+m8i/spot=capacity-optimized/image=ubuntu24-full-x64/extras=s3-cache/sticky=docker:30gb:lazy-init', github.run_id))
+              && format(
+                'runs-on={0}/cpu=4/ram=16/family=m8a+m7a+m8i/spot=capacity-optimized/image=ubuntu24-full-x64/extras=s3-cache/sticky=docker:30gb:lazy-init',
+                github.run_id))
           || 'ubuntu-24.04' }}
     # Cold ARC builds can exceed 30m downloading builder/runtime base images
     # even after Gradle succeeds. Keep the default repo-ARC path bounded at
@@ -68,7 +73,9 @@ jobs:
           && github.event.repository.name
           && 60 || 30 }}
     env:
-      PACKAGES_USERNAME: ${{ secrets.PACKAGES_TOKEN != '' && inputs.packages-username || github.actor }}
+      PACKAGES_USERNAME: >-
+        ${{ secrets.PACKAGES_TOKEN != '' && inputs.packages-username ||
+        github.actor }}
       TAG_TYPE: ${{ github.ref_type == 'tag' && 'release' || 'edge' }}
       # No workflow artifacts from this job. Artifact storage is metered for
       # private repositories, and once the org's Actions budget is spent every
@@ -101,7 +108,9 @@ jobs:
         uses: runs-on/action@v2
         with:
           sticky_cache: ${{ inputs.runner == '' && 'buildkit' || '' }}
-          sticky_save: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+          sticky_save: >-
+            ${{ github.ref == format('refs/heads/{0}',
+            github.event.repository.default_branch) }}
 
       - name: Checkout
         uses: actions/checkout@v7
@@ -114,24 +123,28 @@ jobs:
           # Without this the `./gradlew -q properties` step below resolves the
           # whole dependency graph from scratch on every run — measured at ~98s
           # median in service-moderation, a third of the job, to read one
-          # version string. Hosted runners only: from the self-hosted ARC runners
-          # the GitHub Actions cache stalled at 0 bytes for minutes and crawled at
-          # ~1 MB/s (2026-09-30), slower than resolving from scratch. RunsOn runners
-          # use it through the Magic Cache.
-          cache: ${{ (runner.environment == 'github-hosted' || startsWith(runner.name, 'runs-on--')) && 'gradle' || '' }}
+          # version string. Hosted runners only: from the self-hosted ARC
+          # runners the GitHub Actions cache stalled at 0 bytes for minutes and
+          # crawled at ~1 MB/s (2026-09-30), slower than resolving from scratch.
+          # RunsOn runners use it through the Magic Cache.
+          cache: >-
+            ${{ (runner.environment == 'github-hosted' ||
+            startsWith(runner.name, 'runs-on--')) && 'gradle' || '' }}
 
       - name: Configure GitHub Packages credentials
         run: |
           mkdir -p ~/.gradle
           {
             echo "github.user=${PACKAGES_USERNAME}"
-            echo "github.token=${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}"
+            echo \
+            "github.token=${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}"
           } > ~/.gradle/gradle.properties
 
-      # Installs the init script on the runner, for the `./gradlew -q properties`
-      # below, and hands the same file to the image builds as the BuildKit secret
-      # `gradle_init`. A Dockerfile opts in by mounting it on its Gradle RUN:
-      #   --mount=type=secret,id=gradle_init,target=/root/.gradle/init.d/grounds-maven-mirror.init.gradle.kts,required=false
+      # Installs the init script on the runner, for the `./gradlew -q
+      # properties` below, and hands the same file to the image builds as the
+      # BuildKit secret `gradle_init`. A Dockerfile opts in by mounting it on
+      # its Gradle RUN:
+      # --mount=type=secret,id=gradle_init,target=/root/.gradle/init.d/grounds-maven-mirror.init.gradle.kts,required=false
       - name: Use the Maven mirror
         id: mirror
         uses: groundsgg/.github/.github/actions/maven-mirror@main
@@ -141,7 +154,10 @@ jobs:
         run: |
           set -euo pipefail
           props="$(./gradlew -q properties)"
-          version="$(printf '%s\n' "$props" | awk -F': ' '/^version: /{print $2; exit}')"
+          version="$(
+            printf '%s\n' "$props" |
+              awk -F': ' '/^version: /{print $2; exit}'
+          )"
           echo "value=$version" >> "$GITHUB_OUTPUT"
 
       # Must come before either builder is set up. This relocates DOCKER_CONFIG,
@@ -158,11 +174,11 @@ jobs:
       # Where BuildKit keeps its layer cache, decided on the runner:
       #   - GitHub-hosted, or RunsOn with its Magic Cache: the repository-scoped
       #     GHA cache.
-      #   - self-hosted with BUILDKIT_CACHE_REGISTRY: that registry. The hbr1 ARC
-      #     runners advertise one next to them (plain HTTP, cluster-internal),
-      #     the same way they advertise GRADLE_BUILD_CACHE_URL. The GHA cache is
-      #     no option there: pulled from hbr1 it crawled, 2026-09-29 one 93 MB
-      #     layer took 20+ minutes.
+      #   - self-hosted with BUILDKIT_CACHE_REGISTRY: that registry. The hbr1
+      #     ARC runners advertise one next to them (plain HTTP,
+      #     cluster-internal), the same way they advertise
+      #     GRADLE_BUILD_CACHE_URL. The GHA cache is no option there: pulled
+      #     from hbr1 it crawled, 2026-09-29 one 93 MB layer took 20+ minutes.
       #   - anything else: no layer cache.
       # Exports to the registry use ignore-error so a cache hiccup costs a cold
       # build next time rather than failing this one.
@@ -172,7 +188,8 @@ jobs:
           set -euo pipefail
           repo="${GITHUB_REPOSITORY#*/}"
           from=""; to=""; config=""
-          if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ] || [[ "${RUNNER_NAME:-}" == runs-on--* ]]; then
+          if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ] || \
+            [[ "${RUNNER_NAME:-}" == runs-on--* ]]; then
             from="type=gha,scope=${GITHUB_REPOSITORY}-amd64"
             to="type=gha,scope=${GITHUB_REPOSITORY}-amd64,mode=max"
           elif [ -n "${BUILDKIT_CACHE_REGISTRY:-}" ]; then
@@ -199,8 +216,11 @@ jobs:
         with:
           name: ${{ steps.runs-on.outputs.buildkit-builder }}
           driver: docker-container
-          buildkitd-config-inline: ${{ steps.layer_cache.outputs.buildkitd-config }}
-          cleanup: ${{ steps.runs-on.outputs.buildkit-builder == '' || inputs.runner != '' }}
+          buildkitd-config-inline: >-
+            ${{ steps.layer_cache.outputs.buildkitd-config }}
+          cleanup: >-
+            ${{ steps.runs-on.outputs.buildkit-builder == '' || inputs.runner !=
+            '' }}
 
       - name: Login to GitHub Container Registry
         if: github.event_name != 'pull_request'
@@ -215,18 +235,32 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ghcr.io/${{ github.repository }}
-          tags: |
-            type=match,pattern=v(.*),group=1,enable=${{ env.TAG_TYPE == 'release' }}
+          tags: >
+            type=match,pattern=v(.*),group=1,enable=${{ env.TAG_TYPE ==
+            'release' }}
+
             type=raw,value=edge,enable=${{ env.TAG_TYPE != 'release' }}
+
             type=sha,prefix=sha-,enable=${{ env.TAG_TYPE != 'release' }}
-          labels: |
+          labels: >
             org.opencontainers.image.authors=Grounds Development Team
-            org.opencontainers.image.created={{date 'YYYY-MM-DDTHH:mm:ss.SSS[Z]'}}
-            org.opencontainers.image.url=https://github.com/${{ github.repository }}
+
+            org.opencontainers.image.created={{date
+            'YYYY-MM-DDTHH:mm:ss.SSS[Z]'}}
+
+            org.opencontainers.image.url=https://github.com/${{
+            github.repository }}
+
             org.opencontainers.image.documentation=https://docs.grounds.gg
-            org.opencontainers.image.source=https://github.com/${{ github.repository }}
-            org.opencontainers.image.version=${{ steps.gradle_version.outputs.value }}
+
+            org.opencontainers.image.source=https://github.com/${{
+            github.repository }}
+
+            org.opencontainers.image.version=${{
+            steps.gradle_version.outputs.value }}
+
             org.opencontainers.image.vendor=Grounds
+
             org.opencontainers.image.ref.name=${{ github.sha }}
 
       # Layer cache: see "Resolve layer cache". PRs read it but never write
@@ -247,7 +281,9 @@ jobs:
             GITHUB_USER=${{ env.PACKAGES_USERNAME }}
           secrets: |
             github_token=${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
-          secret-files: ${{ steps.mirror.outputs.init-script && format('gradle_init={0}', steps.mirror.outputs.init-script) || '' }}
+          secret-files: >-
+            ${{ steps.mirror.outputs.init-script && format('gradle_init={0}',
+            steps.mirror.outputs.init-script) || '' }}
 
       - name: Build and push image
         if: github.event_name != 'pull_request'
@@ -270,4 +306,6 @@ jobs:
             GITHUB_USER=${{ env.PACKAGES_USERNAME }}
           secrets: |
             github_token=${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
-          secret-files: ${{ steps.mirror.outputs.init-script && format('gradle_init={0}', steps.mirror.outputs.init-script) || '' }}
+          secret-files: >-
+            ${{ steps.mirror.outputs.init-script && format('gradle_init={0}',
+            steps.mirror.outputs.init-script) || '' }}
