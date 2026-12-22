@@ -25,6 +25,28 @@ def resolve(value, context):
 
 
 class DockerWorkflowTest(unittest.TestCase):
+    def test_snapshot_shortcut_only_for_opted_in_pr_images(self):
+        workflow = yaml.safe_load(WORKFLOW.read_text())
+        inputs = workflow[True]['workflow_call']['inputs']
+        self.assertIs(inputs['pr-local-snapshot']['default'], False)
+        steps = {step.get('name'): step for step in workflow['jobs']['docker-build-push']['steps']}
+        labels = steps['Extract metadata']['with']['labels']
+        version = next(line for line in labels.splitlines()
+                       if line.startswith('org.opencontainers.image.version='))
+        for event in ('pull_request', 'push', 'workflow_dispatch'):
+            for enabled in (False, True):
+                with self.subTest(event=event, enabled=enabled):
+                    shortcut = enabled and event == 'pull_request'
+                    context = {'github.event_name': event, 'inputs.pr-local-snapshot': enabled,
+                               'steps.gradle_version.outputs.value': '' if shortcut else '2.3.4-rc1'}
+                    for name in ('Set up Java', 'Configure GitHub Packages credentials',
+                                 'Read Gradle project version'):
+                        condition = steps[name]['if']
+                        self.assertEqual(resolve('${{ ' + condition + ' }}', context), str(not shortcut))
+                    expected = 'local-SNAPSHOT' if shortcut else '2.3.4-rc1'
+                    self.assertEqual(resolve(version, context), 'org.opencontainers.image.version=' + expected)
+        self.assertNotIn('if', steps['Use the Maven mirror'])
+
     def test_preview_builder_retains_signing_and_pr_isolated_cache(self):
         workflow = yaml.safe_load((WORKFLOW.parent / 'platform-test-preview.yml').read_text())
         build = workflow['jobs']['build']
@@ -67,6 +89,7 @@ class DockerWorkflowTest(unittest.TestCase):
                         'github.event_name': event,
                         'github.repository': 'groundsgg/plugin-notifications',
                         'github.run_id': 42,
+                        'inputs.pr-local-snapshot': False,
                         'inputs.runner': '',
                         'runner.name': 'runs-on--i-0abc' if visibility == 'private' else 'GitHub Actions 7',
                         'runner.environment': 'self-hosted' if visibility == 'private' else 'github-hosted',
