@@ -45,25 +45,32 @@ class DockerWorkflowTest(unittest.TestCase):
                                  "Verify native binaries and image identity", "Packaged-image contracts"):
                         self.assertIn(name, active)
 
-    def test_snapshot_shortcut_only_for_opted_in_pr_images(self):
+    def test_version_shortcut_only_for_opted_in_pr_images(self):
         workflow = yaml.safe_load(WORKFLOW.read_text())
         inputs = workflow[True]['workflow_call']['inputs']
+        self.assertIs(inputs['pr-unversioned']['default'], False)
         self.assertIs(inputs['pr-local-snapshot']['default'], False)
         steps = {step.get('name'): step for step in workflow['jobs']['docker-build-push']['steps']}
         labels = steps['Extract metadata']['with']['labels']
         version = next(line for line in labels.splitlines()
                        if line.startswith('org.opencontainers.image.version='))
         for event in ('pull_request', 'push', 'workflow_dispatch'):
-            for enabled in (False, True):
-                with self.subTest(event=event, enabled=enabled):
-                    shortcut = enabled and event == 'pull_request'
-                    context = {'github.event_name': event, 'inputs.pr-local-snapshot': enabled,
+            for snapshot, unversioned, label in (
+                (False, False, None),
+                (True, False, 'local-SNAPSHOT'),
+                (False, True, 'unspecified'),
+                (True, True, 'local-SNAPSHOT'),
+            ):
+                with self.subTest(event=event, snapshot=snapshot, unversioned=unversioned):
+                    shortcut = label is not None and event == 'pull_request'
+                    context = {'github.event_name': event, 'inputs.pr-local-snapshot': snapshot,
+                               'inputs.pr-unversioned': unversioned,
                                'steps.gradle_version.outputs.value': '' if shortcut else '2.3.4-rc1'}
                     for name in ('Set up Java', 'Configure GitHub Packages credentials',
                                  'Read Gradle project version'):
                         condition = steps[name]['if']
                         self.assertEqual(resolve('${{ ' + condition + ' }}', context), str(not shortcut))
-                    expected = 'local-SNAPSHOT' if shortcut else '2.3.4-rc1'
+                    expected = label if shortcut else '2.3.4-rc1'
                     self.assertEqual(resolve(version, context), 'org.opencontainers.image.version=' + expected)
         self.assertNotIn('if', steps['Use the Maven mirror'])
 
@@ -110,6 +117,7 @@ class DockerWorkflowTest(unittest.TestCase):
                         'github.repository': 'groundsgg/plugin-notifications',
                         'github.run_id': 42,
                         'inputs.pr-local-snapshot': False,
+                        'inputs.pr-unversioned': False,
                         'inputs.runner': '',
                         'runner.name': 'runs-on--i-0abc' if visibility == 'private' else 'GitHub Actions 7',
                         'runner.environment': 'self-hosted' if visibility == 'private' else 'github-hosted',
