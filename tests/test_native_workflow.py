@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import subprocess
@@ -10,6 +11,24 @@ import yaml
 
 
 class NativeWorkflowTest(unittest.TestCase):
+    def test_identity_runs_without_gradle_or_credentials(self):
+        path = Path(__file__).parents[1] / '.github/workflows/native-gradle-build-push.yml'
+        steps = yaml.safe_load(path.read_text())['jobs']['native-build']['steps']
+        script = next(step['run'] for step in steps if step.get('name') == 'Immutable build identity')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(['git', 'init', '-q'], cwd=root, check=True)
+            (root / 'input').write_bytes(b'content')
+            output = root / '.git' / 'output'
+            subprocess.run(['bash', '-euo', 'pipefail', '-c', script], cwd=root, check=True,
+                           env={'PATH': os.environ['PATH'], 'GITHUB_ENV': str(output),
+                                'GITHUB_REPOSITORY': 'groundsgg/service-example'})
+            digest = hashlib.sha256(b'input\0content').hexdigest()
+            self.assertEqual(output.read_text().splitlines(), [
+                'NATIVE_IMAGE_PREFIX=grounds/service-example',
+                'BUILD_SOURCE_SHA256=' + digest,
+            ])
+
     def run_build(self, targets):
         workflow = Path(__file__).parents[1] / '.github/workflows/native-gradle-build-push.yml'
         steps = yaml.safe_load(workflow.read_text())['jobs']['native-build']['steps']
