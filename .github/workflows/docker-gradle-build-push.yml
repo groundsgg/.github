@@ -19,6 +19,13 @@ on:
           when the project's unversioned PR build uses that exact version.
         type: boolean
         default: false
+      pr-unversioned:
+        description: >
+          Use unspecified for unpublished PR images only when the root
+          project uses Gradle's default version. pr-local-snapshot wins
+          if both options are enabled.
+        type: boolean
+        default: false
       packages-username:
         description: >
           GitHub username owning PACKAGES_TOKEN. Defaults to the workflow actor
@@ -122,7 +129,9 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Set up Java
-        if: github.event_name != 'pull_request' || !inputs.pr-local-snapshot
+        if: >-
+          github.event_name != 'pull_request' ||
+          !(inputs.pr-local-snapshot || inputs.pr-unversioned)
         uses: actions/setup-java@v5
         with:
           distribution: "temurin"
@@ -139,7 +148,9 @@ jobs:
             startsWith(runner.name, 'runs-on--')) && 'gradle' || '' }}
 
       - name: Configure GitHub Packages credentials
-        if: github.event_name != 'pull_request' || !inputs.pr-local-snapshot
+        if: >-
+          github.event_name != 'pull_request' ||
+          !(inputs.pr-local-snapshot || inputs.pr-unversioned)
         run: |
           mkdir -p ~/.gradle
           {
@@ -158,7 +169,9 @@ jobs:
         uses: groundsgg/.github/.github/actions/maven-mirror@main
 
       - name: Read Gradle project version
-        if: github.event_name != 'pull_request' || !inputs.pr-local-snapshot
+        if: >-
+          github.event_name != 'pull_request' ||
+          !(inputs.pr-local-snapshot || inputs.pr-unversioned)
         id: gradle_version
         run: |
           set -euo pipefail
@@ -267,7 +280,9 @@ jobs:
 
             org.opencontainers.image.version=${{
             github.event_name == 'pull_request' && inputs.pr-local-snapshot
-            && 'local-SNAPSHOT' || steps.gradle_version.outputs.value }}
+            && 'local-SNAPSHOT'
+            || github.event_name == 'pull_request' && inputs.pr-unversioned
+            && 'unspecified' || steps.gradle_version.outputs.value }}
 
             org.opencontainers.image.vendor=Grounds
 
