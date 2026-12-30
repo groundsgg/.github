@@ -16,6 +16,18 @@ on:
           Pushes, tags and manual builds always test before publishing.
         type: boolean
         default: false
+      native-layer-cache:
+        description: >-
+          Reuse final native image layers on GitHub-hosted runners.
+          Only default branch pushes write to the cache.
+        type: boolean
+        default: false
+      jvm-contract-image:
+        description: >-
+          Load the root Dockerfile for PR contracts using the JVM cache.
+          Expose CONTRACT_IMAGE and CONTRACT_METADATA to the hook.
+        type: boolean
+        default: false
       targets:
         description: >-
           Space-separated Dockerfile.native targets (native-micro and
@@ -126,6 +138,15 @@ jobs:
           print('BUILD_SOURCE_SHA256=' + digest.hexdigest())
           PY
       - name: Build native runtime targets
+        id: native
+        env:
+          CACHE_NATIVE: >-
+            ${{ inputs.native-layer-cache &&
+            runner.environment == 'github-hosted' }}
+          SAVE_NATIVE: >-
+            ${{ github.event_name == 'push' &&
+            github.ref == format('refs/heads/{0}',
+            github.event.repository.default_branch) }}
         run: |
           python3 - <<'PYBAKE' > "$RUNNER_TEMP/native-bake.json"
           import json, os
@@ -138,10 +159,20 @@ jobs:
               ('BUILD_COMMIT', 'GITHUB_SHA'),
               ('BUILD_SOURCE_SHA256', 'BUILD_SOURCE_SHA256'))}
           prefix = os.environ['NATIVE_IMAGE_PREFIX']
+          def cache(target):
+              if os.getenv('CACHE_NATIVE') != 'true':
+                  return {}
+              scope = 'type=gha,scope=linux-amd64-' + target
+              config = {'cache-from': [scope]}
+              if os.getenv('SAVE_NATIVE') == 'true':
+                  # Export runtime layers only, never intermediate stages.
+                  config['cache-to'] = [scope + ',mode=min,ignore-error=true']
+              return config
           print(json.dumps({
               'group': {'default': {'targets': targets}},
               'target': {
                   target: {
+                      **cache(target),
                       'context': '.',
                       'dockerfile': 'Dockerfile.native',
                       'target': target,
@@ -153,7 +184,19 @@ jobs:
               }
           }))
           PYBAKE
-          docker buildx bake --file "$RUNNER_TEMP/native-bake.json" --load
+          if [[ "${CACHE_NATIVE:-false}" == true ]]; then
+            echo "bake=$RUNNER_TEMP/native-bake.json" >> "$GITHUB_OUTPUT"
+          else
+            docker buildx bake --file "$RUNNER_TEMP/native-bake.json" --load
+          fi
+      # The Docker action supplies runtime authentication for type=gha.
+      - name: Load cached native targets
+        if: steps.native.outputs.bake != ''
+        uses: docker/bake-action@v7
+        with:
+          source: .
+          files: ${{ steps.native.outputs.bake }}
+          load: true
       - name: Verify native binaries and image identity
         run: |
           python3 - <<'PYVERIFY'
@@ -196,6 +239,35 @@ jobs:
                   subprocess.run(['docker', 'rm', container],
                                  check=True, stdout=subprocess.DEVNULL)
           PYVERIFY
+      - name: Load JVM contract image
+        id: worker
+        if: >-
+          inputs.jvm-contract-image && inputs.verify-command != '' &&
+          github.event_name == 'pull_request' &&
+          runner.environment == 'github-hosted'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: ${{ env.NATIVE_IMAGE_PREFIX }}:jvm-worker-contract
+          cache-from: type=gha,scope=${{ github.repository }}-amd64
+          build-args: GITHUB_USER=${{ github.actor }}
+          secrets: |
+            github_token=${{ env.PACKAGES_TOKEN }}
+      - name: Record JVM contract receipt
+        if: steps.worker.outcome == 'success'
+        env:
+          RECEIPT: ${{ steps.worker.outputs.metadata }}
+        run: |
+          set -eu
+          test -n "$RECEIPT"
+          file="$RUNNER_TEMP/contract-metadata.json"
+          printf '%s\n' "$RECEIPT" > "$file"
+          {
+            echo "CONTRACT_IMAGE=$NATIVE_IMAGE_PREFIX:jvm-worker-contract"
+            echo "CONTRACT_METADATA=$file"
+          } >> "$GITHUB_ENV"
       - name: Packaged-image contracts
         if: inputs.verify-command != ''
         run: |

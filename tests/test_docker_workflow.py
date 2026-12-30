@@ -35,7 +35,9 @@ class DockerWorkflowTest(unittest.TestCase):
             for delegated in (False, True):
                 with self.subTest(event=event, delegated=delegated):
                     context = {"github.event_name": event, "inputs.pr-tests-in-ci": delegated,
-                               "runner.name": "GitHub Actions", "inputs.verify-command": "python3 ci/verify-native.py"}
+                               "runner.name": "GitHub Actions", "runner.environment": "github-hosted",
+                               "steps.native.outputs.bake": "", "steps.worker.outcome": "skipped",
+                               "inputs.jvm-contract-image": False, "inputs.verify-command": "python3 ci/verify-native.py"}
                     active = [name for name, step in steps.items()
                               if "if" not in step or step["if"] == "always()" or
                               resolve("${{ " + step["if"] + " }}", context) == "True"]
@@ -44,6 +46,29 @@ class DockerWorkflowTest(unittest.TestCase):
                     for name in ("Immutable build identity", "Build native runtime targets",
                                  "Verify native binaries and image identity", "Packaged-image contracts"):
                         self.assertIn(name, active)
+
+    def test_native_cache_policy(self):
+        path = WORKFLOW.parent / "native-gradle-build-push.yml"
+        workflow = yaml.safe_load(path.read_text())
+        for option in ("native-layer-cache", "jvm-contract-image"):
+            self.assertIs(workflow[True]["workflow_call"]["inputs"][option]["default"], False)
+        steps = {step.get("name"): step for step in workflow["jobs"]["native-build"]["steps"]}
+        build = steps["Build native runtime targets"]["env"]
+        worker = steps["Load JVM contract image"]
+        self.assertNotIn("cache-to", worker["with"])
+        self.assertTrue(worker["with"]["load"])
+        self.assertTrue(steps["Load cached native targets"]["with"]["load"])
+        for event, ref in [("pull_request", "refs/pull/1/merge"), ("push", "refs/heads/main"),
+                           ("push", "refs/tags/v1"), ("workflow_dispatch", "refs/heads/main")]:
+            for runner in ("github-hosted", "self-hosted"):
+                context = {"github.event_name": event, "github.ref": ref, "runner.environment": runner,
+                           "github.event.repository.default_branch": "main", "inputs.native-layer-cache": True,
+                           "inputs.jvm-contract-image": True, "inputs.verify-command": "verify"}
+                self.assertEqual(resolve(build["CACHE_NATIVE"], context), str(runner == "github-hosted"))
+                self.assertEqual(resolve(build["SAVE_NATIVE"], context),
+                                 str(event == "push" and ref == "refs/heads/main"))
+                self.assertEqual(resolve("${{ " + worker["if"] + " }}", context),
+                                 str(runner == "github-hosted" and event == "pull_request"))
 
     def test_version_shortcut_only_for_opted_in_pr_images(self):
         workflow = yaml.safe_load(WORKFLOW.read_text())

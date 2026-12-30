@@ -29,7 +29,7 @@ class NativeWorkflowTest(unittest.TestCase):
                 'BUILD_SOURCE_SHA256=' + digest,
             ])
 
-    def run_build(self, targets):
+    def run_build(self, targets, cache=False, save=False):
         workflow = Path(__file__).parents[1] / '.github/workflows/native-gradle-build-push.yml'
         steps = yaml.safe_load(workflow.read_text())['jobs']['native-build']['steps']
         script = next(s['run'] for s in steps if s.get('name') == 'Build native runtime targets')
@@ -41,10 +41,15 @@ class NativeWorkflowTest(unittest.TestCase):
             calls = directory / 'calls.jsonl'
             result = subprocess.run(['bash', '-euo', 'pipefail', '-c', script], capture_output=True, text=True,
                 env={**os.environ, 'PATH': str(directory) + ':' + os.environ['PATH'], 'DOCKER_CALLS': str(calls),
-                     'RUNNER_TEMP': tmp, 'NATIVE_TARGETS': targets, 'GITHUB_ACTOR': 'actor', 'GITHUB_SHA': 'a' * 40,
+                     'RUNNER_TEMP': tmp, 'NATIVE_TARGETS': targets, 'GITHUB_OUTPUT': str(directory/'output'),
+                     'CACHE_NATIVE': str(cache).lower(), 'SAVE_NATIVE': str(save).lower(), 'GITHUB_ACTOR': 'actor', 'GITHUB_SHA': 'a' * 40,
                      'BUILD_SOURCE_SHA256': 'b' * 64, 'NATIVE_IMAGE_PREFIX': 'grounds/service-example',
                      'PACKAGES_TOKEN': 'never-put-this-in-an-argument'})
             records = [json.loads(l) for l in calls.read_text().splitlines()] if calls.exists() else []
+            if cache and not result.returncode:
+                self.assertEqual(records, [])
+                self.assertEqual((directory/'output').read_text().strip(), f'bake={directory}/native-bake.json')
+                records.append(json.loads((directory/'native-bake.json').read_text()))
             return result, records
 
     def test_native_targets_load_images_and_pass_credentials_only_as_a_secret(self):
@@ -58,10 +63,25 @@ class NativeWorkflowTest(unittest.TestCase):
         config = args[-1]
         for target in ['native-micro', 'native-distroless']:
             options = config['target'][target]
+            self.assertNotIn('cache-from', options)
+            self.assertNotIn('cache-to', options)
             self.assertEqual(options['target'], target)
             self.assertEqual(options['secret'], ['id=github_token,env=PACKAGES_TOKEN'])
             self.assertEqual(options['args']['BUILD_COMMIT'], 'a' * 40)
         self.assertNotIn('never-put-this-in-an-argument', json.dumps(calls))
+
+    def test_isolated_runtime_cache_per_native_target(self):
+        for save in (True, False):
+            result, configs = self.run_build('native-micro native-distroless', True, save)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for target, options in configs[0]['target'].items():
+                scope = 'type=gha,scope=linux-amd64-' + target
+                self.assertEqual(options['cache-from'], [scope])
+                if save:
+                    self.assertEqual(options['cache-to'], [scope + ',mode=min,ignore-error=true'])
+                else:
+                    self.assertNotIn('cache-to', options)
+                self.assertEqual(options['secret'], ['id=github_token,env=PACKAGES_TOKEN'])
 
     def test_empty_or_unknown_target_fails_without_executing_docker(self):
         for target in ['', 'native-micro;echo-injected']:
