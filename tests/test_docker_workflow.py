@@ -25,6 +25,26 @@ def resolve(value, context):
 
 
 class DockerWorkflowTest(unittest.TestCase):
+    def test_native_tests_can_only_be_delegated_on_opted_in_prs(self):
+        path = WORKFLOW.parent / "native-gradle-build-push.yml"
+        workflow = yaml.safe_load(path.read_text())
+        inputs = workflow[True]["workflow_call"]["inputs"]
+        self.assertIs(inputs["pr-tests-in-ci"]["default"], False)
+        steps = {step.get("name"): step for step in workflow["jobs"]["native-build"]["steps"]}
+        for event in ("pull_request", "push", "workflow_dispatch"):
+            for delegated in (False, True):
+                with self.subTest(event=event, delegated=delegated):
+                    context = {"github.event_name": event, "inputs.pr-tests-in-ci": delegated,
+                               "runner.name": "GitHub Actions", "inputs.verify-command": "python3 ci/verify-native.py"}
+                    active = [name for name, step in steps.items()
+                              if "if" not in step or step["if"] == "always()" or
+                              resolve("${{ " + step["if"] + " }}", context) == "True"]
+                    self.assertEqual("Unit tests" in active, event != "pull_request" or not delegated)
+                    self.assertEqual("Publish verified native images" in active, event != "pull_request")
+                    for name in ("Immutable build identity", "Build native runtime targets",
+                                 "Verify native binaries and image identity", "Packaged-image contracts"):
+                        self.assertIn(name, active)
+
     def test_snapshot_shortcut_only_for_opted_in_pr_images(self):
         workflow = yaml.safe_load(WORKFLOW.read_text())
         inputs = workflow[True]['workflow_call']['inputs']
